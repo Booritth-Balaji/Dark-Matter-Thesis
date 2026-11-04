@@ -2763,6 +2763,39 @@ Now, we see if $psi(x)$ has global phase symmetry, that is if $psi(x) -> e^(i al
 
 
 
+
+
+///////////////////// Semester Work ////////////////////////
+
+
+#pagebreak()
+= What does it take to have $N_"eff" < 3$?
+
+So this part of the notes is dedicated to the research based on the paper @escuderoWhatDoesIt2026 which discusses the possibility of having $N_"eff" < 3$ and the various ways in which this could be possible. This stuff is mostly for my understanding and works towards the presentation that I need to give of this paper. 
+
+== So what is $N_"eff"$?
+
+I guess this would be the obvious place to start this discussion. 
+
+#theory-box[What is $N_"eff"$ and why does it matter?]
+
+The term $N_"eff"$ stands for the *effective number of neutrino species*. But this naming is a bit misleading, since it is not actually the number of neutrino species. It is better to think of it as a parameter that quantifies the non-photon contribution to the radiation energy density of the universe (a large part of which is contributed by neutrinos, hence the name). 
+
+The energy content of the universe is made up of matter, radiation, and dark energy, which is usually expressed as: 
+
+$ rho = rho_m + rho_r + rho_"DE" $
+
+Further, the radiation energy density is made up of photons and neutrinos, which is expressed as: 
+
+$ rho_r = rho_gamma + rho_nu $
+
+
+
+
+
+
+
+
 /////////////////////////////// Research Diary /////////////////////////
 
 

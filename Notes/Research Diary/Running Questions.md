@@ -99,3 +99,12 @@ My resolution was this: We can maybe ignore this effect because of the following
     - So what to do with this? Set an upper bound on K before it starts to shoot up in the first place?
 
         - Also maybe worth restructuring the code so that K doesn't need to be calculated multiple times. 
+
+
+    Why does it not show up in their plots? 
+
+    - Because I think this is a limitation of BBN-simple i.e. the limitation here is the normalization constant, K, calculation and that may not be present in their models. They might be using some other weak rate calculations for the n - p interactions. 
+
+    - For now I set the limit of md-mu to 1.75 (which matches their outer error bar ig). But this was also not enough, there is still a spike
+
+    The spike seems to start at a value of md-mu = 2.04 but i dont understand why specifically at that point (this value was obtained from looking at the graphs and seeing when does the Y4 value spike) because the K value still rises a little slowly even at this value. Below 2 is when it really picks up pace and K shoots to inf. 
