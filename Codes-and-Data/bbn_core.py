@@ -14,10 +14,13 @@ How the calculation proceeds (one call to BBN_evolution):
 
 How to use it:
     import bbn_core as bbn
-    bbn.v = 2 * bbn.v0                 # change the Higgs VEV (optional)
-    bbn.Q = 1.1                        # change mn - mp in MeV (optional)
-    Y = bbn.BBN_evolution(T)           # T: array of photon temperatures [MeV], high -> low
-    Y4 = 4 * Y.y[5][-1]                # final helium-4 mass fraction
+    bbn.reset_params()                      # start from the original values of all constants
+    bbn.set_params(v=2*bbn.v0, Q=1.1)       # change any constants by name (optional)
+    Y = bbn.BBN_evolution(T)                # T: array of photon temperatures [MeV], high -> low
+    Y4 = 4 * Y.y[5][-1]                     # final helium-4 mass fraction
+
+    The older style, bbn.v = 2 * bbn.v0, still works, but it does not update values that are
+    computed from other constants (like h from eta0). set_params does.
 
 Units: natural units (hbar = c = kB = 1) with energies in MeV, unless a comment says otherwise.
 '''
@@ -81,8 +84,105 @@ v = v0 # Higgs VEV used in the calculation [GeV] (change this to vary the weak s
 
 ## Free Parameters ##
 Neff = 3.046 # Effective number of neutrino species [unitless]
-η0 = 6.12e-10 # The present day ratio of baryons to photons [unitless, number density]
-h = 3.3683e4 * η0 # h is the baryon density constant from Kawano; it dictates how rhob evolves.
+eta0 = 6.12e-10 # The present day ratio of baryons to photons [unitless, number density]
+h = 3.3683e4 * eta0 # h is the baryon density constant from Kawano; it dictates how rhob evolves.
+
+
+# ===================================================================================== #
+### CHANGING PARAMETERS ###
+# ===================================================================================== #
+# Any constant above can be changed by name with set_params, and everything can be put back
+# to the values written above with reset_params. Example:
+#     bbn.reset_params()
+#     bbn.set_params(v=2*bbn.v0, Q=1.1)
+#     Y = bbn.BBN_evolution(T)
+#
+# globals() (used below) is the dictionary {name: value} of this file's own variables.
+# It always refers to bbn_core's variables, even when these functions are called from a notebook.
+
+# Values that are computed from other constants are mentioned below
+# since they can't be changed directly with set_params (e.g. h depends on eta0).
+
+derived_value_names = ['h']
+
+
+def update_derived_values():
+    '''
+    Recomputes the values that are computed from other constants, so that they stay
+    consistent after a constant is changed. Called by set_params and reset_params.
+    Add a line here for any new value that depends on a changeable constant
+    (and add its name to derived_value_names).
+
+    Deliberately NOT recomputed here:
+      Q0, v0              : real-world reference values, never changed
+      Q                   : an independent parameter (changing mn does not change Q; set Q itself)
+      G, zeta_3, RadConst : pure numbers / unit conversions
+
+    INPUTS : none
+    OUTPUTS : none (changes the module's variables)
+    '''
+    global h
+    h = 3.3683e4 * eta0 # baryon density constant, depends on eta0
+
+
+def numerical_constants():
+    '''
+    Collects every number defined at the top level of this file (masses, binding energies,
+    v, Q, eta0, ...), with its current value.
+
+    INPUTS : none
+    OUTPUTS : dictionary {name: value}
+    '''
+    constants = {}
+    for name, value in globals().items():
+        if isinstance(value, (int, float)): # keep only numbers (skips functions, modules, lists)
+            constants[name] = value
+    return constants
+
+# The original value of every constant, taken once when this file is imported.
+# reset_params uses it to undo any changes.
+default_param_values = numerical_constants()
+
+
+def set_params(**changes):
+    '''
+    Changes one or more constants for the calculations that follow, e.g.
+        set_params(v=2*v0, Q=1.1)
+    The changes stay in effect until reset_params() is called.
+
+    INPUTS :
+    **changes : name=value pairs (Python collects them into a dictionary {name: value}).
+                Each name must be a numerical constant defined in this file.
+
+    OUTPUTS : none (changes the module's variables)
+
+    Raises an error, and changes nothing, if a name is not a constant (e.g. a typo)
+    or is a derived value like h.
+    '''
+    # First check all the names, so that nothing is changed if any of them is wrong
+    for name in changes:
+        if name not in default_param_values:
+            raise ValueError(f"'{name}' is not a constant in bbn_core. Check the spelling.")
+        if name in derived_value_names:
+            raise ValueError(f"'{name}' is computed from other constants; change those instead.")
+
+    # Then set them, and recompute the values that depend on them
+    for name, value in changes.items():
+        globals()[name] = value
+    update_derived_values()
+
+
+def reset_params():
+    '''
+    Puts every constant back to its original value (as written in this file) and
+    recomputes the derived values.
+
+    INPUTS : none
+    OUTPUTS : none (changes the module's variables)
+    '''
+    for name, value in default_param_values.items():
+        globals()[name] = value
+    update_derived_values()
 
 
 # ===================================================================================== #
@@ -604,7 +704,7 @@ def BBN_evolution(T):
         OUTPUT :
         XA : NSE abundance factor [unitless]
         '''
-        coeff = g_spin * η0**(A-1) * (zeta_3**(A-1) * pow(np.pi, ((1-A)/2)) * pow(2, ((3*A-5)/2))) * A**(5/2)
+        coeff = g_spin * eta0**(A-1) * (zeta_3**(A-1) * pow(np.pi, ((1-A)/2)) * pow(2, ((3*A-5)/2))) * A**(5/2)
         XA = coeff * (T/mn)**((3*(A-1))/2) * np.exp(Bind/T)
 
         return XA
