@@ -1,22 +1,44 @@
-# ### IMPORT STATEMENTS ###
-import numpy as np
-import math
-from scipy.special import *
-from scipy.optimize import *
-from scipy import interpolate
-from scipy.integrate import *
-import matplotlib
-from matplotlib import pyplot as plt
-from matplotlib.ticker import LogFormatterSciNotation, LogLocator
-import warnings
-import os
+'''
+bbn_core.py: Big Bang Nucleosynthesis (BBN) with a variable weak scale.
 
-# ----------------------------------- #
+Adapted from BBN-simple (Meador-Woodruff), with updated REACLIB rates, so that the
+Higgs VEV `v` and the neutron-proton mass difference `Q` can be changed and their
+effect on the light-element abundances (mainly helium-4, Y4) can be studied.
+
+How the calculation proceeds (one call to BBN_evolution):
+    1. Background:      photon temperature T -> neutrino temperature Tnu and time t
+                        (Friedmann equation + energy conservation)
+    2. Weak rates:      n <-> p conversion rates as functions of T and Tnu
+    3. Initial values:  starting n/p fractions and NSE abundances of the nuclei
+    4. Network:         solve the 11-reaction nuclear network in time
+
+How to use it:
+    import bbn_core as bbn
+    bbn.v = 2 * bbn.v0                 # change the Higgs VEV (optional)
+    bbn.Q = 1.1                        # change mn - mp in MeV (optional)
+    Y = bbn.BBN_evolution(T)           # T: array of photon temperatures [MeV], high -> low
+    Y4 = 4 * Y.y[5][-1]                # final helium-4 mass fraction
+
+Units: natural units (hbar = c = kB = 1) with energies in MeV, unless a comment says otherwise.
+'''
+
+# ===================================================================================== #
+### IMPORT STATEMENTS ###
+# ===================================================================================== #
+
+import numpy as np
+import warnings                                       # to silence harmless overflow warnings
+from scipy import interpolate                         # interp1d: functions of t built from arrays
+from scipy.integrate import solve_ivp, quad           # ODE solver; numerical integration (for K)
+from scipy.special import zeta, roots_laguerre        # Riemann zeta (for NSE); Gauss-Laguerre quadrature points
+
+# ===================================================================================== #
 ### CONSTANTS ###
+# ===================================================================================== #
 
 ## Numbers ##
 pi = np.pi
-zeta_3 = zeta(3)
+zeta_3 = zeta(3) # Riemann zeta(3), appears in the photon number density
 
 ## Masses ##
 me = 0.510998 # Mass of electron in [MeV/c^2]
@@ -30,19 +52,17 @@ mli6 = 5603.05141 # Mass of Lithium-6 in [MeV/c^2]
 mli7 = 6533.833166 # Mass of Lithium-7 in [MeV/c^2]
 mbe7 = 6534.184060 # Mass of Beryllium-7 in [MeV/c^2]
 
-# mn_minus_mp = mn - mp # Neutron-Proton Mass Difference in [MeV/c^2]
-Q0 = mn - mp # Proton-Neutron Mass Difference in [MeV/c^2]
-Q = Q0 # Proton-Neutron Mass Difference in [MeV/c^2]
+Q0 = mn - mp # Real-world neutron - proton mass difference [MeV] (reference value, never changed)
+Q = Q0 # Neutron - proton mass difference used in the calculation [MeV] (change this to vary mn - mp)
 
-amu = 931.494003 # AMU in MeV
-# q = Q/me # Exponential NSE Mass ratio [unitless]
+amu = 931.494003 # Atomic mass unit in [MeV/c^2]
 
 ## Energies ##
 Bd = 2.224 # Binding Energy of Deuterium in [MeV]
 Bt = 8.50 # Binding Energy of Tritium in [MeV]
 B3 = 7.718 # Binding Energy of Helium-3 in [MeV]
 B4 = 28.295 # Binding Energy of Helium-4 (Alpha) in [MeV]
-Bli7 = 39.2 # Binding Energy of Lithum-7 in [MeV]
+Bli7 = 39.2 # Binding Energy of Lithium-7 in [MeV]
 Bbe7=37.6 # Binding Energy of Beryllium-7 in [MeV]
 
 ## General Physical Units ##
@@ -53,227 +73,321 @@ kB = 8.617e-11 # Boltzmann Constant [MeV/Kelvin]
 NA = 6.022e23 # Avogadro's number [# molecules/mole]
 
 ## Particle Physics Units ##
-gA = 1.26 # Axial vector corretion for weak charge nucleon rxns between p and n. [scalar]
+gA = 1.26 # Axial vector correction for weak charge nucleon rxns between p and n. [scalar]
 GF = 1.1663787e-5*1e-6 # Fermi coupling constant in [MeV^-2]
 RadConst = (np.pi**2)/15 # Radiation constant for Radiation pressures [unitless]
-v0 = 246 # original Higgs VEV in [GeV]
-v = v0 # changed Higgs VEV in [GeV]
+v0 = 246 # Real-world Higgs VEV [GeV] (reference value, never changed)
+v = v0 # Higgs VEV used in the calculation [GeV] (change this to vary the weak scale)
 
 ## Free Parameters ##
-Neff = 3.046 # Number of neutrino flavors [unitless]
-# taun = 880 * (v/v0)**4 # Average lifetime of a neutron before decay [s]
+Neff = 3.046 # Effective number of neutrino species [unitless]
 η0 = 6.12e-10 # The present day ratio of baryons to photons [unitless, number density]
 h = 3.3683e4 * η0 # h is the baryon density constant from Kawano; it dictates how rhob evolves.
 
-# ----------------------------------- #
+
+# ===================================================================================== #
 ### USEFUL CONVERSIONS ###
+# ===================================================================================== #
+
 def K9toMeV(T):
-    'Converts T9 to T in MeV.'
-    
+    '''
+    Converts a temperature from units of 10^9 Kelvin (T9) to MeV.
+
+    INPUT :
+    T : temperature in [10^9 K]
+
+    OUTPUT :
+    temperature in [MeV]
+    '''
     K = 8.619e-5 # 1 Kelvin to eV/kB
     K9 = K*1e9 # 10^9 Kelvin in eV/kB
     MeV = K9/1e6 # 10^9 Kelvin in MeV/kB
     return MeV*T
 
 def MeVtoK9(T):
-    'Converts T in MeV to T9'
+    '''
+    Converts a temperature from MeV to units of 10^9 Kelvin (T9).
+
+    INPUT :
+    T : temperature in [MeV]
+
+    OUTPUT :
+    temperature in [10^9 K]
+    '''
     eV = 1/(8.619e-5) # 1 eV/kB to Kelvin
     MeV = eV*1e6 # Converting MeV to eV/kB
     K9 = MeV/1e9 # Converting Kelvin to 10^9 Kelvin
     return K9*T
 
 def MeVtoK(T):
-    'Converts T in MeV to Kelvin'
+    '''
+    Converts a temperature from MeV to Kelvin.
+
+    INPUT :
+    T : temperature in [MeV]
+
+    OUTPUT :
+    temperature in [K]
+    '''
     eV = 1/(8.619e-5) # 1 eV/kB to Kelvin
     MeV = eV*1e6 # Converting MeV to eV/kB
     return MeV*T
 
 
-### ELECTRON/POSITRON AND PHOTON TEMPERATURES ####
+# ===================================================================================== #
+### BACKGROUND: ENERGY DENSITIES, TEMPERATURES AND TIME ###
+# ===================================================================================== #
+
+# A note on Gauss-Laguerre (GL) quadrature, used in ElectronPositron and WeakRate:
+# roots_laguerre(N) gives N points y_i and weights w_i such that
+#     integral_0^inf e^(-y) g(y) dy  ≈  sum_i w_i g(y_i).
+# To integrate a function f(y) without the e^(-y) factor, we write f = e^(-y) * (f e^y),
+# i.e. multiply the integrand by e^(y) ("reweighting") and then take the weighted sum.
 
 # Equations 18 and 19:
 def ElectronPositron(T):
     '''
-    Solves for the electron and positron energy density and pressure, 𝜌e and Pe, as a function of temperature. 
+    Energy density, pressure and specific heat of the electron-positron plasma at photon
+    temperature T, computed with Gauss-Laguerre quadrature over the momentum y = p/T.
+
     INPUT :
-    Tγ in MeV [1xn ndarray]
-    
-    OUTPUTS : 
-    𝜌e [1xn ndarray]
-    Pe [1xn ndarray]
+    T : photon temperature in [MeV] (number or 1xn ndarray)
+
+    OUTPUTS :
+    rhoe    : e+e- energy density [MeV^4]
+    Pe      : e+e- pressure [MeV^4]
+    drhoedT : T * d(rhoe)/dT [MeV^4], used for dTnu/dT and dt/dT in Friedmann
     '''
 
-    # GL Quadrature shorthands and initialization
+    # GL quadrature points (y) and weights, and the scaled electron mass x = me/T
     N = 64
     points, weights = roots_laguerre(N)
     y = points
     x = np.expand_dims(me/T,-1)
-    dist = np.sqrt(x**2 + y**2)
-    
+    dist = np.sqrt(x**2 + y**2) # energy / T of an electron with momentum y*T
+
+    # Energy density: integrand y^2 * E / (e^E + 1)
     rhoe_numerator = y**2 * dist
 
     rhoe_denominator = np.exp(dist) + 1
 
     # Have to reweight for GL quadrature
-    rhoe_integrand = rhoe_numerator/rhoe_denominator * np.exp(y) 
-    
-    # Approximates the integral by a finite sum in quadrature
-    rhoe_integral = np.dot(rhoe_integrand, weights) 
-    
-    # Full expression with coefficient
-    rhoe = T**4 * (2/pi**2) * rhoe_integral 
+    rhoe_integrand = rhoe_numerator/rhoe_denominator * np.exp(y)
 
+    # Approximates the integral by a finite sum in quadrature
+    rhoe_integral = np.dot(rhoe_integrand, weights)
+
+    # Full expression with coefficient
+    rhoe = T**4 * (2/pi**2) * rhoe_integral
+
+    # Pressure: integrand y^4 / (E (e^E + 1))
     Pe_numerator = y**2
     Pe_denominator = dist * (np.exp(dist) + 1)
-    
+
     # Likewise, weight for GL quadrature
-    Pe_integrand = y**2*Pe_numerator/Pe_denominator * np.exp(y) 
+    Pe_integrand = y**2*Pe_numerator/Pe_denominator * np.exp(y)
     Pe_integral = np.dot(Pe_integrand, weights)
 
     # Full expression with coefficient
-    Pe = T**4 * (2/(3 * pi**2)) * Pe_integral 
-    
+    Pe = T**4 * (2/(3 * pi**2)) * Pe_integral
+
     # T*Derivative of rhoe with respect to temperature. Specific heat, which is used to compute the derivatives dTnu/dT and dT/dt
     drhoedT_integrand = y**2 * dist**2  * np.exp(dist) /(rhoe_denominator) * np.exp(y)/(rhoe_denominator)
     drhoedT_integral = np.dot(drhoedT_integrand,weights)
     drhoedT = T**4 * (2/pi**2) * drhoedT_integral
 
     return rhoe, Pe, drhoedT
-  
+
 # Equations 11 and 12:
 def Photon(T):
     '''
-    Solves for the photon energy density and pressure, 𝜌γ, Pγ, as a function of temperature.
-    
-    INPUT : 
-    Tγ in MeV [1xn ndarray]
+    Photon energy density and pressure (blackbody radiation) at temperature T.
+
+    INPUT :
+    T : photon temperature in [MeV] (number or 1xn ndarray)
 
     OUTPUTS :
-    𝜌γ in dynes per cm^3 [1xn ndarray]
-    Pγ in [pressure...] [1xn ndarray]
+    rhogamma : photon energy density [MeV^4]
+    Pgamma   : photon pressure [MeV^4]
     '''
-    
+
     rhogamma = pi**2/15 * T**4
-    Pgamma = rhogamma/3 
+    Pgamma = rhogamma/3
 
     return rhogamma, Pgamma
 
 def Neutrino(Tnu):
-        rhoneutrino =7/8*pi**2/15 *Neff* Tnu**4
-        Pneutrino = rhoneutrino/3
+    '''
+    Energy density and pressure of Neff species of (massless) neutrinos plus antineutrinos
+    at neutrino temperature Tnu. The 7/8 accounts for them being fermions.
 
-        return rhoneutrino, Pneutrino
+    INPUT :
+    Tnu : neutrino temperature in [MeV]
 
-def Friedmann(T,a):
-     Tnu = a[0]
-     rhog, Pg = Photon(T)
-     rhonu,Pnu = Neutrino(Tnu)
-     rhoe, Pe,cve = ElectronPositron(T)
-     drhodT = (cve+4*rhog)/T
-     H = np.sqrt(rhoe + rhonu + rhog) * np.sqrt(8*pi*G/3)
-     drhodt = -3*H*(rhoe +rhog + Pe + Pg) # Continuity equation: drho_total/dt
-     dtdT = drhodT/drhodt
-     dTnudT = -H*Tnu*dtdT
+    OUTPUTS :
+    rhoneutrino : neutrino energy density [MeV^4]
+    Pneutrino   : neutrino pressure [MeV^4]
+    '''
+    rhoneutrino =7/8*pi**2/15 *Neff* Tnu**4
+    Pneutrino = rhoneutrino/3
 
-     return [dTnudT,dtdT]
+    return rhoneutrino, Pneutrino
+
+def Friedmann(T, state):
+    '''
+    Right-hand side of the background equations, written with the photon temperature T
+    as the "time" variable (so it can be passed to solve_ivp, integrating T from high to low).
+
+    INPUTS :
+    T     : photon temperature [MeV]
+    state : [Tnu, t], the neutrino temperature [MeV] and the time [s] at this T
+
+    OUTPUTS :
+    [dTnu/dT, dt/dT]
+    '''
+    Tnu = state[0]
+
+    # Energy densities and pressures of each component at this temperature
+    rhog, Pg = Photon(T)
+    rhonu,Pnu = Neutrino(Tnu)
+    rhoe, Pe,cve = ElectronPositron(T)
+
+    # d(rho)/dT of the photon + e+e- plasma (photons: d(rho)/dT = 4 rho / T)
+    drhodT = (cve+4*rhog)/T
+
+    # Hubble rate from the Friedmann equation, H^2 = (8 pi G / 3) * rho_total  [1/s]
+    H = np.sqrt(rhoe + rhonu + rhog) * np.sqrt(8*pi*G/3)
+
+    # Energy conservation for the photon + e+e- plasma (neutrinos are decoupled)
+    drhodt = -3*H*(rhoe +rhog + Pe + Pg) # Continuity equation: drho_total/dt
+
+    # Chain rule: dt/dT = (drho/dT) / (drho/dt)
+    dtdT = drhodT/drhodt
+
+    # Decoupled neutrinos just redshift, Tnu ∝ 1/a, so dTnu/dt = -H Tnu
+    dTnudT = -H*Tnu*dtdT
+
+    return [dTnudT,dtdT]
 
 
-# ========================================================================================================== 
-
-
-### WEAK RATE CALCULATION ###
+# ===================================================================================== #
+### WEAK RATES AND THE NEUTRON/PROTON EVOLUTION ###
+# ===================================================================================== #
 
 # Equations 27 and 28:
 def WeakRate(T,Tnu):
     '''
-    Solves for the weak rates λnp and  λpn by approximating the integral in quadrature. 
-    
-    INPUT :
-    Tγ in MeV [1xn ndarray]
-    Tν in MeV [1xn ndarray]
-    
-    OUTPUTS : 
-    λnp [1xn ndarray]
-    λpn [1xn ndarray]
+    Weak interaction rates for n -> p and p -> n (all the processes n + nu <-> p + e,
+    n + e+ <-> p + anti-nu, n <-> p + e + anti-nu combined), computed with Gauss-Laguerre
+    quadrature. Uses the module values of v and Q.
+
+    INPUTS :
+    T   : photon temperature in [MeV] (1xn ndarray)
+    Tnu : neutrino temperature in [MeV] (1xn ndarray)
+
+    OUTPUTS :
+    lnp : n -> p rate [1/s] (1xn ndarray)
+    lpn : p -> n rate [1/s] (1xn ndarray)
     '''
 
+    # Neutron lifetime, scaled with the Higgs VEV v and the mass difference Q [s]
     taun = 880 * (v/v0)**4 * (Q0/Q)**5 # Average lifetime of a neutron before decay [s]
+
+    # Mass difference in units of the electron mass
     q = Q/me
 
-    # The normalization coefficient 
-
-    # K_integral = quad(lambda x: np.sqrt(x**2-1)*x*(q-x)**2, 1, q)[0]
-
-    # if K_integral == 0: 
-    #     K = 
-
+    # The normalization coefficient K, fixed so that the free neutron decay rate is 1/taun:
+    #     K = 1 / (taun * f(q)),   f(q) = integral_1^q sqrt(x^2 - 1) x (q - x)^2 dx
     K = 1/(quad(lambda x: np.sqrt(x**2-1)*x*(q-x)**2, 1, q, epsabs=1e-10, epsrel=1e-10)[0])* (1/taun)
-    # print(K)
-    
+
     # Quadrature setup
     N = 64
     points, weights = roots_laguerre(N)
-    
-    # Shorthands
-    x = points
-    
+
+    # Shorthands: x = electron energy / me, z = me/T, znu = me/Tnu
     z = np.expand_dims(me/(T),-1)
     x = points + 1 #Shift integral from 0 to infinity to 1 to infinity.
     znu = np.expand_dims(me/(Tnu), -1)
 
-    # Define both integrals, sum, and normalize
+    # p -> n rate: define both integrals, sum, and normalize
     int1 = (x*(x+q)**2 * (x**2 - 1)**(1/2))
     denom1 = ((1+np.exp(-x*z))*(1+np.exp((x+q)*znu)))
     int2 = (x*(x-q)**2 * (x**2 - 1)**(1/2))
     denom2 = ((1+np.exp(x*z))*(1+np.exp(-(x-q)*znu)))
 
     lpn = K*(int1/denom1+int2/denom2)
-    
-    # Likewise for reverse
+
+    # n -> p rate: likewise for reverse
     rint1 = (x*(x-q)**2 * (x**2 - 1)**(1/2))
     rdenom1 = ((1+np.exp(-x*z))*(1+np.exp((x-q)*znu)))
-    
+
     rint2 = (x*(x+q)**2 * (x**2 - 1)**(1/2))
     rdenom2 =((1+np.exp(x*z))*(1+np.exp((-(x+q))*znu)))
-    
+
     lnp = K*(rint1/rdenom1 + rint2/rdenom2)
 
-    # Weight for GL Quadrature
+    # Weight for GL Quadrature (the shift x = y + 1 turns e^(y) into e^(x-1))
     lnp = lnp*np.exp(x-1)
     lpn = lpn*np.exp(x-1)
-    
+
     # Approximates the integral
     lnp = np.dot(lnp, weights)
     lpn = np.dot(lpn,weights)
-    
+
     return lnp, lpn
 
 
-def n_p_abundance(T, state): 
+def n_p_abundance(T, state):
+    '''
+    Right-hand side of the ODEs for time, neutrino temperature and the neutron and proton
+    fractions, with the photon temperature T as the "time" variable. Only the weak n <-> p
+    reactions are included (no nuclei), so it describes the n/p evolution on its own.
 
-    t, Tnu, X_n, X_p = state 
+    INPUTS :
+    T     : photon temperature [MeV]
+    state : [t, Tnu, X_n, X_p], time [s], neutrino temperature [MeV], neutron and proton fractions
 
-    # Some constants 
+    OUTPUTS :
+    [dt/dT, dTnu/dT, dX_n/dT, dX_p/dT]
+    '''
 
+    t, Tnu, X_n, X_p = state
+
+    # Weak conversion rates at this temperature [1/s]
     lambda_n2p = WeakRate(T, Tnu)[0]
     lambda_p2n = WeakRate(T, Tnu)[1]
 
-    # Differential equations for the abundances of neutrons and protons
-
+    # Background evolution: how t and Tnu change with T
     dTnu_dT, dt_dT = Friedmann(T, [Tnu, t])
 
-    dXn_dT = ( lambda_p2n * X_p - lambda_n2p * X_n ) * dt_dT 
+    # Differential equations for the abundances of neutrons and protons
+    # (gain from the other species minus loss to it, converted from d/dt to d/dT)
+    dXn_dT = ( lambda_p2n * X_p - lambda_n2p * X_n ) * dt_dT
 
     dXp_dT = ( lambda_n2p * X_n - lambda_p2n * X_p ) * dt_dT
 
     return [dt_dT, dTnu_dT, dXn_dT, dXp_dT]
 
 
-def np_evolution(T): 
+def np_evolution(T):
+    '''
+    Evolution of time, neutrino temperature and the neutron and proton fractions over the
+    photon temperatures T, with only the weak n <-> p reactions (no nuclei).
+    Uses the module values of v and Q.
+
+    INPUT :
+    T : array of photon temperatures [MeV], from high to low
+
+    OUTPUTS (arrays over T) :
+    t   : time [s]
+    Tnu : neutrino temperature [MeV]
+    X_n : neutron fraction
+    X_p : proton fraction
+    '''
 
     Ti = T[0]
 
-    # Solving for t, T and Tnu 
+    # Step 1: solve the background for t and Tnu as functions of T
     FriedmannIntegration= solve_ivp(Friedmann,T[[0,-1]],[Ti,0], t_eval=T)
     T = FriedmannIntegration.t
     Tnu = FriedmannIntegration.y[0]
@@ -282,29 +396,34 @@ def np_evolution(T):
     t_as_func_of_T = interpolate.interp1d(T, t, kind='linear', fill_value='extrapolate')
 
 
-    # Obtaining initial abundances of n and p
-    def n_p_inital_abundance(Temp):
+    # Step 2: initial abundances of n and p (freeze-out formula, including neutron decay)
+    def n_p_initial_abundance(Temp):
+        '''
+        Neutron and proton fractions at photon temperature Temp [MeV], from the freeze-out
+        temperature T_fo and neutron decay (both scaled with v/v0).
+        Returns (X_n, X_p).
+        '''
 
-        T_fo = 0.9 * (v/v0)**(4/3)
-        Gamma_n = 1/880 * (v/v0)**4 
+        T_fo = 0.9 * (v/v0)**(4/3) # freeze-out temperature [MeV]
+        Gamma_n = 1/880 * (v/v0)**4 # neutron decay rate [1/s]
 
         exp_factor = (Q/T_fo) + Gamma_n * t_as_func_of_T(Temp)
 
         X_n = 1/(1 + np.exp(exp_factor))
-        X_p = 1 - X_n  
+        X_p = 1 - X_n
 
         return X_n, X_p
 
 
-    Xn_initial = n_p_inital_abundance(Ti)[0]
-    Xp_initial = n_p_inital_abundance(Ti)[1]
+    Xn_initial = n_p_initial_abundance(Ti)[0]
+    Xp_initial = n_p_initial_abundance(Ti)[1]
 
     # Obtaining the weak rates for n <-> p conversions
     with warnings.catch_warnings():
         warnings.filterwarnings('ignore', category=RuntimeWarning)
         weak_np, weak_pn = WeakRate(T, Tnu)
 
-    # Getting the abundances of n and p as a function of T
+    # Step 3: solve for t, Tnu and the abundances of n and p as functions of T
     abundance = solve_ivp(fun= n_p_abundance, t_span= T[[0, -1]], y0= [0, Ti, Xn_initial, Xp_initial], t_eval= T, method= 'Radau')
 
     t = abundance.y[0]
@@ -315,52 +434,56 @@ def np_evolution(T):
     return t, Tnu, X_n, X_p
 
 
-# ===========================================================================================================
-
-# Strong reaction rates calculations 
+# ===================================================================================== #
+### STRONG (NUCLEAR) REACTION RATES ###
+# ===================================================================================== #
 
 def StrongRates(T9, Tnu9):
     """
-    Approximate the strong reaction rates using the most recent Reaclib DB polynomial approximations. 
-    
-    INPUT: 
-    T9 - Temperature array in 10^9 Kelvins. TYPE : [1xn] or [n] ndarray or equivalent.
-    
-    OUTPUTS:
-    Forward - Reaction rates in cubic cm per second per mole. TYPE : [11xn] ndarray
-    Reverse - Reverse reaction rates in the same units. Same type. 
+    Forward and reverse rates of the 11 nuclear reactions, from the REACLIB database fits.
+
+    INPUTS :
+    T9   : photon temperature in [10^9 K] (number or ndarray)
+    Tnu9 : neutrino temperature in [10^9 K] (not used; kept so existing calls still work)
+
+    OUTPUTS :
+    [ForwardRate, ReverseRate] : each an [11 x n] ndarray, one row per reaction (order as
+                                 listed below), multiplied by the baryon density so that
+                                 they can be used directly in the network equations
     """
-    
+
     # A word of warning to those who want to code this-- Use an Einstein sum. Especially for bigger networks/stellar nucleosynthesis.
     # This representation is simply to demonstrate the network structure.
 
+    # Baryon mass density, rho_b = h * T9^3  [g/cm^3]
     rhob = h*(T9)**3
-    
-    # Shorthands
-    T913 = T9**(1/3)
-    T953 = T9**(5/3)
 
     T9 = np.asarray(T9)
-    
+
     # All updated rate parameters from the Reaclib DB.
 
     def fit(a0, a1, a2, a3, a4, a5, a6):
-        'This fit cuts T9 because the rates explode for large T9 in the Reaclib fit. Namely, rxn '
+        '''
+        One REACLIB fit term:
+            exp(a0 + a1/T9 + a2/T9^(1/3) + a3*T9^(1/3) + a4*T9 + a5*T9^(5/3) + a6*ln(T9))
+        T9 is clipped to [1e-3, 10] because the fits blow up (up or down) for T9 above ~10.
+        Some reactions are a sum of several such terms.
+        '''
         T9_fit = np.clip(T9, 1e-3, 10)
         T913_fit = T9_fit**(1/3)
         T953_fit = T9_fit**(5/3)
         return np.exp(a0 + a1/T9_fit + a2/T913_fit + a3*T913_fit
                     + a4*T9_fit + a5*T953_fit + a6*np.log(T9_fit))
-    
+
     # Forward Rates are polynomial fits
-    # They are reaction cross-sections, <sigma v> * NA
-    
+    # They are reaction cross-sections, <sigma v> * NA  [cm^3 / (s mol)]
+
     crosssection = np.asarray([
-    
+
         #1. p + n --> D + γ
         fit(8.846880e+00, 0.000000e+00, 0.000000e+00, -1.020820e-02, -8.939590e-02, 6.967040e-03, 1.000000e+00) + fit(1.236870e+01, 0.000000e+00, 0.000000e+00, -2.706180e+00, 1.171800e-01, -3.127880e-03, 4.691270e-01) + fit(1.075480e+01, 0.000000e+00, 0.000000e+00, -2.304720e+00, -8.878620e-01, 1.376630e-01, 0.000000e+00),
-    
-        #2. D + p --> He3 + γ  
+
+        #2. D + p --> He3 + γ
         fit(6.732230e+00, -4.379150e-04, -3.583620e+00, 2.882830e+00, -1.186750e-01, -4.208940e-16, -6.131680e-01),
 
         #3. D + D --> n + He3
@@ -380,26 +503,29 @@ def StrongRates(T9, Tnu9):
 
         #8. He3 + He4 --> Be7 + γ
         fit(1.560990e+01, 0.000000e+00, -1.282710e+01, -3.082250e-02, -6.546850e-01, 8.963310e-02, -6.666670e-01) + fit(1.770750e+01, 0.000000e+00, -1.282710e+01, -3.812600e+00, 9.422850e-02, -3.010180e-03, 1.333330e+00),
-        
+
         #9. T + He4 --> Li7 + γ
         fit(1.361620e+01,0.000000e+00,-8.080500e+00,-2.175140e-01,-1.148590e-01,4.700430e-02,-6.666670e-01),
-        
+
         #10. Be7 + n --> p + Li7
         fit(2.178990e+01,7.280980e-04,-3.025400e-01,-3.602000e-01,1.747200e-01,-2.230000e-02,-4.581000e-01),
 
         #11. Li7 + p --> He4 + He4
         fit(2.044380e+01,0.000000e+00,-8.472700e+00,2.979340e-01,5.823350e-02,-4.133830e-03,-6.666670e-01) + fit(2.189990e+01,-2.615270e+01,0.000000e+00,0.000000e+00,0.000000e+00,0.000000e+00,-1.500000e+00) + fit(1.195760e+01,0.000000e+00,-8.472700e+00,4.179430e-01,5.345650e+00,-4.868400e+00,-6.666670e-01) + fit(1.425380e+01,-4.478000e+00,0.000000e+00,0.000000e+00,0.000000e+00,0.000000e+00,-1.500000e+00)
         ])
-    
-    # Equation 40:
+
+    # Equation 40: forward rates = cross-section * baryon density
     ForwardRate = (crosssection)*rhob
 
+    # Energy released (Q-value) of each reaction in MeV, converted to T9 units
     mass_excess = MeVtoK9(np.array([
-        2.22457,5.493, 3.2689 ,4.03266,0.7638, 17.589 , 18.353, 1.5861,2.467, 1.644, 17.347 
+        2.22457,5.493, 3.2689 ,4.03266,0.7638, 17.589 , 18.353, 1.5861,2.467, 1.644, 17.347
         ]))
-    
+
+    # Masses of the particles in atomic mass units
     an, ap, ad, at, a3, a4, ali7, abe7 = np.array([mn, mp, md, mt, m3, m4, mli7, mbe7])/amu
 
+    # Reverse-rate prefactors from detailed balance (reverse = prefactor * forward)
     conversion = 0.98677e10
     prefactors = np.array([
 
@@ -427,7 +553,7 @@ def StrongRates(T9, Tnu9):
         conversion*((2*1)/(4) * ((at*a4)/(ali7))**(3/2)* rhob**(-1) * T9**(3/2)* np.exp(-mass_excess[8]/(T9))),
         #10. Be7 + n --> p + Li7
         (2*4)/(2*4) * ((an*abe7)/(ap*ali7))**(3/2)* np.exp(-mass_excess[9]/(T9)),
-        #11. Li7 + p --> He4 + He4 
+        #11. Li7 + p --> He4 + He4
         (4*1)/(1*1) * ((ali7*ap)/(a4*a4))**(3/2)* np.exp(-mass_excess[10]/(T9))
         ])
 
@@ -437,32 +563,54 @@ def StrongRates(T9, Tnu9):
     return np.asarray([ForwardRate, ReverseRate])
 
 
-# FULL BBN EVOLUTION
+# ===================================================================================== #
+### FULL BBN EVOLUTION (THE NUCLEAR NETWORK) ###
+# ===================================================================================== #
 
 def BBN_evolution(T):
+    '''
+    Full BBN calculation: background, weak rates, initial abundances and the 11-reaction
+    nuclear network. Uses the module values of v and Q.
 
+    INPUT :
+    T : array of photon temperatures [MeV], from high to low (e.g. np.geomspace(10, 1e-3, 1024))
+
+    OUTPUT :
+    Y : the solve_ivp result. Y.t is time [s], and Y.y[i] is the abundance of species i
+        over time, in the order (p, n, D, T, He3, He4, Be7, Li7).
+        Mass fraction = abundance * mass number, e.g. Y4 = 4 * Y.y[5][-1].
+    '''
+
+    # Background (t, Tnu) and n/p fractions over T
     t, Tnu, X_n, X_p = np_evolution(T)
 
+    # Temperatures in units of 10^9 K, as used by the REACLIB rates
     T9i = MeVtoK9(T[0])
     T9 = MeVtoK9(T)
     Tnu9 = MeVtoK9(Tnu)
 
     ### NUCLEAR STATISTICAL EQUILIBRIUM (NSE) ###
-    def NSEAbundances(T,Bind, A, gA):
+    def NSEAbundances(T,Bind, A, g_spin):
         '''
-        T - Temperature in MeV
-        Bind - Binding energy in MeV
-        A - Mass number of the atom
-        gA - 
+        Abundance of a nucleus in nuclear statistical equilibrium (NSE), per unit of
+        (Xp^Z * Xn^(A-Z)) — the caller multiplies by those factors.
+
+        INPUTS :
+        T      : temperature in [MeV]
+        Bind   : binding energy of the nucleus in [MeV]
+        A      : mass number of the nucleus
+        g_spin : spin degeneracy of the nucleus (2s + 1)
+
+        OUTPUT :
+        XA : NSE abundance factor [unitless]
         '''
-        coeff = gA * η0**(A-1) * (zeta_3**(A-1) * pow(np.pi, ((1-A)/2)) * pow(2, ((3*A-5)/2))) * A**(5/2)
+        coeff = g_spin * η0**(A-1) * (zeta_3**(A-1) * pow(np.pi, ((1-A)/2)) * pow(2, ((3*A-5)/2))) * A**(5/2)
         XA = coeff * (T/mn)**((3*(A-1))/2) * np.exp(Bind/T)
 
         return XA
 
-    # Initial conditions for BBN code, NSE abundances of elements.
-
-    # Out-front factor is assuming initial conditions at our starting time have Xp ~ Xn, so it is (1/2)^A where A is the mass number.
+    # Initial conditions for the network: n and p from np_evolution, nuclei from NSE.
+    # Each nucleus gets factors Xp^Z * Xn^(A-Z) (Z protons and A-Z neutrons).
 
     Xn0 = X_n[0]
     Xp0 = X_p[0]
@@ -474,6 +622,7 @@ def BBN_evolution(T):
     XLi7NSE0 = (Xp0)**3 * (Xn0)**4 * NSEAbundances(T9i, Bli7, 7, 4)
     XBe7NSE0 = (Xp0)**4 * (Xn0)**3 * NSEAbundances(T9i, Bbe7, 7, 4)
 
+    # Initial abundance vector for the network
     X0 = np.zeros(8,)
     X0[1] = Xn0
     X0[0] = Xp0
@@ -488,55 +637,61 @@ def BBN_evolution(T):
     # Obtaining the weak rates
     weak_np, weak_pn = WeakRate(T, Tnu)
 
-    # Obtaining the strong rates 
+    # Obtaining the strong rates
 
     ForwardRate, ReverseRate = StrongRates(T9, Tnu9)
 
 
-    # Defining the system of ODEs for the abundances of the elements in BBN
-
-    interpolation = interpolate.interp1d(t, [T9, Tnu9, weak_np, weak_pn], 'cubic',fill_value='extrapolate') 
+    # The network is solved in time t, so T9, Tnu9 and the weak rates are turned into
+    # functions of t by interpolation
+    interpolation = interpolate.interp1d(t, [T9, Tnu9, weak_np, weak_pn], 'cubic',fill_value='extrapolate')
 
 
     def BBN(t,Y):
-    
+        '''
+        Right-hand side of the nuclear network: the rate of change of each abundance.
+
+        INPUTS :
+        t : time [s]
+        Y : abundances (Yp, Yn, YD, YT, YHe3, YHe4, YBe7, YLi7)
+
+        OUTPUT :
+        dY/dt for each abundance, in the same order
+
+        Reactions (forward <--> reverse). Rows of F and R start at 0, while the reaction
+        numbers in StrongRates start at 1, so row F[i] is reaction number i+1:
+            F[0],  R[0]  :  1. p + n     <--> D + γ
+            F[1],  R[1]  :  2. D + p     <--> He3 + γ
+            F[2],  R[2]  :  3. D + D     <--> n + He3
+            F[3],  R[3]  :  4. D + D     <--> p + T
+            F[4],  R[4]  :  5. He3 + n   <--> p + T
+            F[5],  R[5]  :  6. T + D     <--> n + He4
+            F[6],  R[6]  :  7. He3 + D   <--> p + He4
+            F[7],  R[7]  :  8. He3 + He4 <--> Be7 + γ
+            F[8],  R[8]  :  9. T + He4   <--> Li7 + γ
+            F[9],  R[9]  : 10. Be7 + n   <--> p + Li7
+            F[10], R[10] : 11. Li7 + p   <--> He4 + He4
+        '''
+
         Yp, Yn, YD, YT, YHe3, YHe4, YBe7, YLi7 = Y
 
-        T9,Tnu9,np,pn = interpolation(t)
+        # Temperatures and weak rates (n -> p: lam_np, p -> n: lam_pn) at this time
+        T9,Tnu9,lam_np,lam_pn = interpolation(t)
 
+        # Forward (F) and reverse (R) nuclear reaction rates at this temperature
         F, R = StrongRates(T9,Tnu9)
 
-        #1. p + n <--> D + γ
-
-        #2. D + p <--> He3 + γ
-    
-        #3. D + D <--> n + He3
-
-        #4. D + D <--> p + T
-
-        #5. He3 + n <--> p + T
-
-        #6. T + D <--> n + He4
-
-        #7. He3 + D <--> p + He4
-
-        #8. He3 + He4 <--> Be7 + γ
-
-        #9. T + He4 <--> Li7 + γ
-
-        #10. Be7 + n <--> p + Li7
-
-        #11. Li7 + p <--> He4 + He4
-        
-        dYpF = -pn*Yp + np*Yn - F[0]*Yp*Yn - F[1]*Yp*YD + (1/2)*F[3]*YD**2 + F[4]*YHe3*Yn + F[6]*YHe3*YD + F[9]*YBe7*Yn - F[10]*YLi7*Yp
-        dYnF = -np*Yn + pn*Yp - F[0]*Yp*Yn +  (1/2) * F[2]*YD**2 - F[4]*YHe3*Yn + F[5]*YT*YD - F[9]*YBe7*Yn
+        # Contributions of the forward reactions (and the weak n <-> p conversions)
+        dYpF = -lam_pn*Yp + lam_np*Yn - F[0]*Yp*Yn - F[1]*Yp*YD + (1/2)*F[3]*YD**2 + F[4]*YHe3*Yn + F[6]*YHe3*YD + F[9]*YBe7*Yn - F[10]*YLi7*Yp
+        dYnF = -lam_np*Yn + lam_pn*Yp - F[0]*Yp*Yn +  (1/2) * F[2]*YD**2 - F[4]*YHe3*Yn + F[5]*YT*YD - F[9]*YBe7*Yn
         dYDF = F[0]*Yp*Yn - F[1]*Yp*YD - F[2]*YD**2 - F[3]*YD**2 - F[5]*YT*YD - F[6]*YHe3*YD
         dYTF = (1/2)* F[3]*YD**2 + F[4]*YHe3*Yn - F[5]*YT*YD - F[8]*YT*YHe4
         dYHe3F = F[1]*Yp*YD +  (1/2)*F[2]*YD**2 - F[4]*YHe3*Yn - F[6]*YHe3*YD - F[7]*YHe4*YHe3
         dYHe4F = F[5]*YT*YD + F[6]*YHe3*YD - F[7]*YHe4*YHe3 - F[8]*YT*YHe4 + F[10]*YLi7*Yp
         dYBe7F = F[7]*YHe4*YHe3 - F[9]*YBe7*Yn
-        dYLi7F = F[8]*YT*YHe4 + F[9]*YBe7*Yn - (1/2)*F[10]*YLi7*Yp 
+        dYLi7F = F[8]*YT*YHe4 + F[9]*YBe7*Yn - (1/2)*F[10]*YLi7*Yp
 
+        # Contributions of the reverse reactions
         dYpR = R[0]*YD + R[1]*YHe3 - R[3]*Yp*YT - R[4]*Yp*YT - R[6]*YHe4*Yp - R[9]*YLi7*Yp + (1/2) * R[10]*YHe4**2
         dYnR = R[0]*YD - R[2]*YHe3*Yn + R[4]*Yp*YT - R[5]*YHe4*Yn + R[9]*YLi7*Yp
         dYDR = -R[0]*YD + R[1]*YHe3 + 2*R[2]*YHe3*Yn + 2*R[3]*Yp*YT + R[5]*YHe4*Yp + R[6]*YHe4*Yp
@@ -544,8 +699,9 @@ def BBN_evolution(T):
         dYHe3R = -R[1]*YHe3 - R[2]*YHe3*Yn + R[4]*Yp*YT + R[6]*YHe4*Yp + R[7]*YBe7
         dYHe4R = -R[5]*YHe4*Yn - R[6]*YHe4*Yp + R[7]*YBe7 + R[8]*YLi7 -  R[10]*YHe4**2
         dYBe7R = -R[7]*YBe7 + R[9]*YLi7*Yp
-        dYLi7R = -R[8]*YLi7 - R[9]*YLi7*Yp +  (1/2) * R[10]*YHe4**2 
+        dYLi7R = -R[8]*YLi7 - R[9]*YLi7*Yp +  (1/2) * R[10]*YHe4**2
 
+        # Total rate of change = forward + reverse
         dYp = dYpF + dYpR
         dYn = dYnF + dYnR
         dYD = dYDF + dYDR
@@ -560,6 +716,5 @@ def BBN_evolution(T):
 
     ### SOLVING THE ODE ###
     Y = solve_ivp(BBN, t[[0,-1]], X0, t_eval=t, dense_output=True, method='Radau',rtol=1e-10,atol=1e-12)
-    # print(Y)
 
     return Y
