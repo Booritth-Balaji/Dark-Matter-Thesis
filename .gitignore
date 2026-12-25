@@ -1,0 +1,11 @@
+# .gitignore: files and folders that git should never track.
+
+# Python's automatically generated compiled files (recreated on every import)
+__pycache__/
+*.pyc
+
+# Jupyter's automatic backup copies of notebooks
+.ipynb_checkpoints/
+
+# Obsidian's record of which panes/files are open (rewritten every time Obsidian is used)
+Notes/Research Diary/.obsidian/workspace.json
