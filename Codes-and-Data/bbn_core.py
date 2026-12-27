@@ -30,7 +30,6 @@ Units: natural units (hbar = c = kB = 1) with energies in MeV, unless a comment 
 # ===================================================================================== #
 
 import numpy as np
-import warnings                                       # to silence harmless overflow warnings
 from scipy import interpolate                         # interp1d: functions of t built from arrays
 from scipy.integrate import solve_ivp, quad           # ODE solver; numerical integration (for K)
 from scipy.special import zeta, roots_laguerre        # Riemann zeta (for NSE); Gauss-Laguerre quadrature points
@@ -121,6 +120,7 @@ def update_derived_values():
     INPUTS : none
     OUTPUTS : none (changes the module's variables)
     '''
+
     global h
     h = 3.3683e4 * eta0 # baryon density constant, depends on eta0
 
@@ -454,8 +454,7 @@ def n_p_abundance(T, state):
     t, Tnu, X_n, X_p = state
 
     # Weak conversion rates at this temperature [1/s]
-    lambda_n2p = WeakRate(T, Tnu)[0]
-    lambda_p2n = WeakRate(T, Tnu)[1]
+    lambda_n2p, lambda_p2n = WeakRate(T, Tnu)
 
     # Background evolution: how t and Tnu change with T
     dTnu_dT, dt_dT = Friedmann(T, [Tnu, t])
@@ -518,11 +517,6 @@ def np_evolution(T):
     Xn_initial = n_p_initial_abundance(Ti)[0]
     Xp_initial = n_p_initial_abundance(Ti)[1]
 
-    # Obtaining the weak rates for n <-> p conversions
-    with warnings.catch_warnings():
-        warnings.filterwarnings('ignore', category=RuntimeWarning)
-        weak_np, weak_pn = WeakRate(T, Tnu)
-
     # Step 3: solve for t, Tnu and the abundances of n and p as functions of T
     abundance = solve_ivp(fun= n_p_abundance, t_span= T[[0, -1]], y0= [0, Ti, Xn_initial, Xp_initial], t_eval= T, method= 'Radau')
 
@@ -562,18 +556,23 @@ def StrongRates(T9, Tnu9):
 
     # All updated rate parameters from the Reaclib DB.
 
+    # Temperature terms used by all the fits below, so they are computed once here.
+    # T9 is clipped to [1e-3, 10] because the fits blow up (up or down) for T9 above ~10.
+    T9_fit = np.clip(T9, 1e-3, 10)
+    T913_fit = T9_fit**(1/3)
+    T953_fit = T9_fit**(5/3)
+    logT9_fit = np.log(T9_fit)
+
     def fit(a0, a1, a2, a3, a4, a5, a6):
         '''
-        One REACLIB fit term:
+        One REACLIB fit term, as a function of its 7 coefficients a0 ... a6:
             exp(a0 + a1/T9 + a2/T9^(1/3) + a3*T9^(1/3) + a4*T9 + a5*T9^(5/3) + a6*ln(T9))
-        T9 is clipped to [1e-3, 10] because the fits blow up (up or down) for T9 above ~10.
+        Uses the (clipped) temperature terms computed just above.
+        Returns the value of the term at T9 (same shape as T9).
         Some reactions are a sum of several such terms.
         '''
-        T9_fit = np.clip(T9, 1e-3, 10)
-        T913_fit = T9_fit**(1/3)
-        T953_fit = T9_fit**(5/3)
         return np.exp(a0 + a1/T9_fit + a2/T913_fit + a3*T913_fit
-                    + a4*T9_fit + a5*T953_fit + a6*np.log(T9_fit))
+                    + a4*T9_fit + a5*T953_fit + a6*logT9_fit)
 
     # Forward Rates are polynomial fits
     # They are reaction cross-sections, <sigma v> * NA  [cm^3 / (s mol)]
@@ -815,6 +814,12 @@ def BBN_evolution(T):
 
 
     ### SOLVING THE ODE ###
+    # t_eval=t stores the abundances at the times in t (a table: Y.t and Y.y).
+    # dense_output=True also gives Y.sol, a function that returns the abundances at any time
+    # within the run, without having to interpolate the table yourself. It does not change
+    # Y.t or Y.y. Example, helium-4 mass fraction at 200 s:
+    #     4 * Y.sol(200)[5]
+    
     Y = solve_ivp(BBN, t[[0,-1]], X0, t_eval=t, dense_output=True, method='Radau',rtol=1e-10,atol=1e-12)
 
     return Y
