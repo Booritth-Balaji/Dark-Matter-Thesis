@@ -14,13 +14,14 @@ How the calculation proceeds (one call to BBN_evolution):
 
 How to use it:
     import bbn_core as bbn
-    bbn.reset_params()                      # start from the original values of all constants
-    bbn.set_params(v=2*bbn.v0, Q=1.1)       # change any constants by name (optional)
+    bbn.set_params(v=2*bbn.v0, Q=1.1)       # change any constants by name (optional); all the
+                                            # others go back to their original values
     Y = bbn.BBN_evolution(T)                # T: array of photon temperatures [MeV], high -> low
     Y4 = 4 * Y.y[5][-1]                     # final helium-4 mass fraction
 
     The older style, bbn.v = 2 * bbn.v0, still works, but it does not update values that are
-    computed from other constants (like h from eta0). set_params does.
+    computed from other constants (like h from eta0). set_params does. Avoid mixing the two:
+    calling set_params also undoes any changes made in the older style.
 
 Units: natural units (hbar = c = kB = 1) with energies in MeV, unless a comment says otherwise.
 '''
@@ -90,11 +91,11 @@ h = 3.3683e4 * eta0 # h is the baryon density constant from Kawano; it dictates 
 # ===================================================================================== #
 ### CHANGING PARAMETERS ###
 # ===================================================================================== #
-# Any constant above can be changed by name with set_params, and everything can be put back
-# to the values written above with reset_params. Example:
-#     bbn.reset_params()
+# Any constant above can be changed by name with set_params. Each call starts again from the
+# values written above, so give all the changes in one call. Example:
 #     bbn.set_params(v=2*bbn.v0, Q=1.1)
 #     Y = bbn.BBN_evolution(T)
+#     bbn.set_params()                     # back to the original values of all constants
 #
 # globals() (used below) is the dictionary {name: value} of this file's own variables.
 # It always refers to bbn_core's variables, even when these functions are called from a notebook.
@@ -108,7 +109,7 @@ derived_value_names = ['h']
 def update_derived_values():
     '''
     Recomputes the values that are computed from other constants, so that they stay
-    consistent after a constant is changed. Called by set_params and reset_params.
+    consistent after a constant is changed. Called by set_params.
     Add a line here for any new value that depends on a changeable constant
     (and add its name to derived_value_names).
 
@@ -140,15 +141,20 @@ def numerical_constants():
     return constants
 
 # The original value of every constant, taken once when this file is imported.
-# reset_params uses it to undo any changes.
+# set_params uses it to undo any changes.
 default_param_values = numerical_constants()
 
 
 def set_params(**changes):
     '''
-    Changes one or more constants for the calculations that follow, e.g.
+    Sets one or more constants for the calculations that follow, e.g.
         set_params(v=2*v0, Q=1.1)
-    The changes stay in effect until reset_params() is called.
+    Every constant that is NOT given goes back to its original value, so give all the changes
+    in one call, as above. They do not add up over several calls:
+        set_params(v=2*v0)
+        set_params(Q=1.1)       # v is back to v0 here
+    The values stay in effect until the next call of set_params. Calling set_params() with
+    nothing given restores all the original values.
 
     INPUTS :
     **changes : name=value pairs (Python collects them into a dictionary {name: value}).
@@ -166,21 +172,12 @@ def set_params(**changes):
         if name in derived_value_names:
             raise ValueError(f"'{name}' is computed from other constants; change those instead.")
 
-    # Then set them, and recompute the values that depend on them
-    for name, value in changes.items():
-        globals()[name] = value
-    update_derived_values()
-
-
-def reset_params():
-    '''
-    Puts every constant back to its original value (as written in this file) and
-    recomputes the derived values.
-
-    INPUTS : none
-    OUTPUTS : none (changes the module's variables)
-    '''
+    # Reset all constants to their original values first
     for name, value in default_param_values.items():
+        globals()[name] = value
+
+    # Then set the new values, and recompute the values that depend on them
+    for name, value in changes.items():
         globals()[name] = value
     update_derived_values()
 
