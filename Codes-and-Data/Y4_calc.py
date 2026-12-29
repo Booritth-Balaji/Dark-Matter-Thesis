@@ -107,8 +107,8 @@ if __name__ == '__main__':
     # Fold the list of results back into the shape of the grid
     Y4_values = np.array(flat_results).reshape(rows, cols)
 
-    # Save the grids to a compressed .npz file
-    output_filename = f"digitized-plots/Weak-scale-BBN-plots/Y4_contour_data_{points_per_axis}x{points_per_axis}.npz"
+    # Save the grids to a compressed .npz file in the results folder
+    output_filename = f"results/Y4_contour_data_{points_per_axis}x{points_per_axis}.npz"
     np.savez_compressed(output_filename,
                         v_ratio=v_ratio_grid,
                         md_minus_mu=md_minus_mu_grid,
