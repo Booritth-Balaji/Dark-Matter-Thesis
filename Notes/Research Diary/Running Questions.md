@@ -108,3 +108,14 @@ My resolution was this: We can maybe ignore this effect because of the following
     - For now I set the limit of md-mu to 1.75 (which matches their outer error bar ig). But this was also not enough, there is still a spike
 
     The spike seems to start at a value of md-mu = 2.04 but i dont understand why specifically at that point (this value was obtained from looking at the graphs and seeing when does the Y4 value spike) because the K value still rises a little slowly even at this value. Below 2 is when it really picks up pace and K shoots to inf. 
+
+
+----
+
+29/12/26
+
+- When obtaining the formula for K using lambda and then setting T -> 0 limit, should we exclude the denominator or no? Especially since we discard the other integral, then would excluding the denominator be counted as an approximation or just enforcing the limit? 
+
+Additionally K is supposed to e a normalization "constant" but if we include that factor then its value changes for every temperature. So does that make sense or is there something wrong about this? 
+
+- Claude suggests to just cancel the two, f(q) and the integral term in the denominator since it apparently approximates scattering better, but I feel like thats an approximation so I would rather not want to do that. 

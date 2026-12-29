@@ -3391,17 +3391,17 @@ So, *what actually changes when we change the weak scale?*
 
  $ Gamma_n = ( cos theta_c)^2/( (sqrt(2) v^2)^2 2 pi^3) m_e^5 (1 + 3 g_A^2) f((m_n - m_p)/m_e) $
 
-$ => Gamma_n prop v^(-4) dot f((m_n - m_p)/m_e) $
+$ => Gamma_n prop v^(-4) dot m_e^5 dot f((m_n - m_p)/m_e) $
 
 And since the neutron lifetime is the inverse of the neutron width, we can write: 
 
-$ tau_n prop v^4 / f((m_n - m_p)/m_e) $
+$ tau_n prop (v^4 dot m_e^(-5))/ f((m_n - m_p)/m_e) $
 
 Now, the original neutron lifetime is given by $tau_0 = 880 "s"$, so the variation of the neutron lifetime with the weak scale is given by the relation: 
 
-$ tau_n / tau_(0) = (v / v_0)^4 dot f(q_0) / f(q)  $
+$ tau_n / tau_(0) = (v / v_0)^4 dot ((m_e_0) / m_e)^5 dot f(q_0) / f(q)  $
 
-$ => tau_n = (880 "s") (v / v_0)^4 (f(q_0) / f(q)) $
+$ => tau_n = (880 "s") (v / v_0)^4 ((m_e_0) / m_e)^5 (f(q_0) / f(q)) $
 
 where $q = (m_n - m_p) slash m_e$ and $q_0 = (m_n - m_p)_0 slash m_e_0$ are the neutron-proton mass differences in units of the electron mass for the new and old weak scales respectively.
 
@@ -3418,7 +3418,7 @@ Further we can approximate $f(q)$ and we get the relation:
 
 $ f(q) prop q^5 " for " q >> 1 $
 
-Substituting this back into the equation for $tau_n$, we get the relation:
+Substituting this back into the equation for $tau_n$ (keeping the mass of electron constant), we get the relation:
 $ tau_n = (880 "s") (v / v_0)^4 (q_0^5 / q^5) $
 
 which gives the formula that was given in @hallWeakScaleBBN2014:
