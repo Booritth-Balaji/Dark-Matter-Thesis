@@ -29,7 +29,7 @@ pi = np.pi
 zeta_3 = zeta(3)  # Riemann zeta(3), used in the photon number density
 
 # Masses [MeV], from BBN-simple
-me = 0.510998       # electron
+me0 = 0.510998       # electron
 mp = 938.272013     # proton
 mn = 939.565346     # neutron
 md = 1875.612793    # deuterium
@@ -41,8 +41,12 @@ mli7 = 6533.833166  # lithium-7
 mbe7 = 6534.184060  # beryllium-7
 amu = 931.494003    # atomic mass unit
 
+me = me0  # electron mass used in the calculation [MeV]; change it to vary me
+
 Q0 = mn - mp  # real-world mn - mp [MeV], never changed
 Q = Q0        # mn - mp used in the calculation [MeV]; change it to vary mn - mp
+
+q0 = Q0/me  # real-world mn - mp in units of me, never changed
 
 # Binding energies [MeV], from BBN-simple
 Bd = 2.224    # deuterium
@@ -58,18 +62,40 @@ G = 6.67e-45/hbar**2  # Newton's constant [MeV^-4 s^-2]; dividing by hbar^2 make
 c = 2.99e10           # speed of light [cm/s]
 kB = 8.617e-11        # Boltzmann constant [MeV/K]
 NA = 6.022e23         # Avogadro's number [1/mol]
+alpha =  1/137.035    # fine-structure constant from PDG 2019
+
 
 # Weak-interaction constants
 gA = 1.26                  # nucleon axial coupling
 GF = 1.1663787e-5*1e-6     # Fermi constant [MeV^-2], PDG; the 1e-6 converts from GeV^-2
 RadConst = (np.pi**2)/15   # radiation constant
+taun_0 = 880               # real-world neutron lifetime [s], never changed
+
 v0 = 246                   # real-world Higgs VEV [GeV], never changed
 v = v0                     # Higgs VEV used in the calculation [GeV]; change it to vary the weak scale
 
 # Cosmological parameters
 Neff = 3.046          # effective number of neutrino species
 eta0 = 6.12e-10       # baryon-to-photon ratio today
+
+# Derived parameters (computed from other constants)
+
+q = Q/me      # mn - mp in units of me used in the calculation; change it to vary (mn - mp)/me
 h = 3.3683e4 * eta0   # baryon density constant from Kawano; gives rho_b = h * T9^3 [g/cm^3]
+
+def f(q): 
+
+    return quad(lambda x: (np.sqrt(x**2-1) * x * (x-q)**2 * (2 * pi * alpha))/(np.sqrt(x**2 - 1) * (1 - np.exp(-(2 * pi * alpha) / np.sqrt(x**2 - 1)))), 1, q, epsabs=1e-10, epsrel=1e-10)[0]
+
+    # return quad(lambda x: ( x * (x-q)**2 * (2 * pi * alpha))/( (1 - np.exp(-(2 * pi * alpha) / np.sqrt(x**2 - 1)))), 1, q, epsabs=1e-10, epsrel=1e-10)[0]
+
+    # return quad(lambda x: ( x * (x-q)**2 * np.sqrt(x**2-1)), 1, q, epsabs=1e-10, epsrel=1e-10)[0]
+
+
+
+taun = taun_0 * (v/v0)**4 * (me0/me)**5 * (f(q0)/f(q))  # neutron lifetime [s], scaled with v, me and Q
+
+
 
 
 # ===================================================================================== #
@@ -81,7 +107,7 @@ h = 3.3683e4 * eta0   # baryon density constant from Kawano; gives rho_b = h * T
 # globals() (used below) is the dictionary {name: value} of this file's own variables.
 
 # Values computed from other constants; set_params can't change these directly
-derived_value_names = ['h']
+derived_value_names = ['h', 'q', 'taun']
 
 
 def update_derived_values():
@@ -95,7 +121,11 @@ def update_derived_values():
     # Not recomputed on purpose: Q0 and v0 (fixed reference values), Q (set it directly;
     # changing mn does not change Q), and G, zeta_3, RadConst (fixed numbers).
     global h
+    global q
+    global taun
     h = 3.3683e4 * eta0 # baryon density constant, depends on eta0
+    q = Q/me  # mn - mp in units of me
+    taun = taun_0 * (v/v0)**4 * (me0/me)**5 * (f(q0)/f(q))  # neutron lifetime [s], scaled with v, me and Q
 
 
 def numerical_constants():
@@ -339,15 +369,7 @@ def WeakRate(T,Tnu):
     lpn : p -> n rate [1/s]
     '''
 
-    # Neutron lifetime [s], scaled with v and Q. 880 s is the real-world value
-    # (880.2 s in Meador-Woodruff & Huterer 2024).
-    taun = 880 * (v/v0)**4 * (Q0/Q)**5
-
-    # Mass difference in units of the electron mass
-    q = Q/me
-
     # Normalization K, set so that the free-neutron decay rate is 1/taun:
-    #     K = 1 / (taun * f(q)),   f(q) = integral_1^q sqrt(x^2 - 1) x (q - x)^2 dx
     K = 1/(quad(lambda x: np.sqrt(x**2-1)*x*(q-x)**2, 1, q, epsabs=1e-10, epsrel=1e-10)[0])* (1/taun)
 
     # GL quadrature points and weights
@@ -457,7 +479,7 @@ def np_evolution(T):
         '''
 
         T_fo = 0.9 * (v/v0)**(4/3) # freeze-out temperature [MeV]
-        Gamma_n = 1/880 * (v/v0)**4 # neutron decay rate [1/s]
+        Gamma_n = 1/taun # neutron decay rate [1/s]
 
         exp_factor = (Q/T_fo) + Gamma_n * t_as_func_of_T(Temp)
 

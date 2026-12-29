@@ -15,7 +15,7 @@ import bbn_core as bbn
 
 # Number of grid points along each axis (100 gives a 100 x 100 grid, about 4 hours on 4 cores).
 # A new run with the same grid size overwrites the old output file.
-points_per_axis = 100
+points_per_axis = 10
 
 # Real-world constants
 m_u_0 = 2.16       # up quark mass [MeV], MS-bar at 2 GeV, PDG 2024
